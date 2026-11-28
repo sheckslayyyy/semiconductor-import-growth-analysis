@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import subprocess
 import tempfile
 import unittest
 from decimal import Decimal
@@ -122,6 +123,90 @@ class DataValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, "empty"):
                 write_csv(Path(tmp)/"unused.csv", [])
+
+
+    def test_missing_input_files_report_the_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "missing.csv"
+            for reader in (lambda: read_detail(path, strict_scope=False),
+                           lambda: verify_aggregates({}, path, strict_scope=False)):
+                with self.subTest(reader=reader), self.assertRaises(ValueError) as caught:
+                    reader()
+                self.assertIn(str(path), str(caught.exception))
+                self.assertIn("Input CSV not found", str(caught.exception))
+
+    def test_incomplete_and_blank_rows_identify_file_line_and_field(self):
+        detail_header = "t,i,j,k,v,q,exporter_name,importer_name,trade_value_usd\n"
+        aggregate_header = "year,importer_code,importer_name,exporter_code,hs4,trade_value_thousand_usd,trade_value_usd\n"
+        examples = [
+            (detail_header, "2019,410,704,854232,1.2,", "exporter_name", False),
+            (detail_header, "2019,410,704,854232,1.2,,Korea,   ,1200", "importer_name", False),
+            (aggregate_header, "2019,704", "importer_name", True),
+            (aggregate_header, "2019,704,Viet Nam,410,8542,1.2,", "trade_value_usd", True),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "incomplete.csv"
+            for header, row, field, aggregate in examples:
+                with self.subTest(row=row):
+                    path.write_text(header + row + "\n", encoding="utf-8")
+                    with self.assertRaises(ValueError) as caught:
+                        if aggregate:
+                            verify_aggregates({}, path, strict_scope=False)
+                        else:
+                            read_detail(path, strict_scope=False)
+                    message = str(caught.exception)
+                    self.assertIn(str(path), message)
+                    self.assertIn("line 2", message)
+                    self.assertIn(field, message)
+
+    def test_missing_header_columns_are_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "header.csv"
+            path.write_text("t,i,j,k,v,q,exporter_name,importer_name\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as caught:
+                read_detail(path, strict_scope=False)
+            for expected in (str(path), "line 1", "trade_value_usd"):
+                self.assertIn(expected, str(caught.exception))
+
+    def test_blank_quantity_remains_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "valid.csv"
+            path.write_text("t,i,j,k,v,q,exporter_name,importer_name,trade_value_usd\n"
+                            "2019,410,704,854232,1.2,,Korea,Viet Nam,1200\n", encoding="utf-8")
+            data, meta = read_detail(path, strict_scope=False)
+            self.assertEqual(meta["missing_q"], 1)
+            self.assertEqual(data["Vietnam", "854232", 2019][410].amount, Decimal("1200"))
+
+    def test_bad_quoting_and_extra_values_are_explained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "malformed.csv"
+            header = "t,i,j,k,v,q,exporter_name,importer_name,trade_value_usd\n"
+            for row, expected in [('2019,410,704,854232,1.2,,"unterminated', "CSV format error"),
+                                  ("2019,410,704,854232,1.2,,Korea,Viet Nam,1200,extra", "more values")]:
+                with self.subTest(row=row):
+                    path.write_text(header + row + "\n", encoding="utf-8")
+                    with self.assertRaises(ValueError) as caught:
+                        read_detail(path, strict_scope=False)
+                    self.assertIn(str(path), str(caught.exception))
+                    self.assertIn("line 2", str(caught.exception))
+                    self.assertIn(expected, str(caught.exception))
+
+    def test_cli_input_errors_have_no_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "input.csv"
+            for exists in (False, True):
+                with self.subTest(exists=exists):
+                    if exists:
+                        path.write_text("t,i,j,k,v,q,exporter_name,importer_name,trade_value_usd\n"
+                                        "2019,410,704,854232,1.2,\n", encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "src/analysis.py"), "--data", str(path), "--no-plots"],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("Input error:", result.stderr)
+                    self.assertIn(str(path), result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
 
 
 class RealInputIntegrationTests(unittest.TestCase):

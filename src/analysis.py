@@ -41,6 +41,50 @@ def normalized_market(value: str) -> str:
     return "Vietnam" if v == "Viet Nam" else v
 
 
+class InputDataError(ValueError):
+    """An input-file problem that can be shown directly to the user."""
+
+
+def read_csv_rows(path: Path, needed: set[str], *, allow_blank: frozenset[str] | set[str] = frozenset()):
+    """Yield physical CSV line numbers and rows after checking required fields."""
+    path = Path(path).resolve()
+    try:
+        fh = path.open(encoding="utf-8-sig", newline="")
+    except FileNotFoundError as exc:
+        raise InputDataError(
+            f"Input CSV not found: {path}. Check the path and restore the file "
+            "or supply the correct --data / --aggregate path."
+        ) from exc
+    with fh:
+        reader = csv.DictReader(fh, strict=True)
+        try:
+            missing = needed - set(reader.fieldnames or [])
+            if missing:
+                raise InputDataError(
+                    f"{path}: header (line 1): missing required columns: {', '.join(sorted(missing))}"
+                )
+            for row in reader:
+                missing = {key for key in needed if row.get(key) is None}
+                blank = {key for key in needed - allow_blank
+                         if row.get(key) is not None and not row[key].strip()}
+                if missing or blank:
+                    raise InputDataError(
+                        f"{path}: CSV record ending at line {reader.line_num}: "
+                        f"missing or empty required fields: {', '.join(sorted(missing | blank))}. "
+                        "Check the row's values and comma separators."
+                    )
+                if None in row:
+                    raise InputDataError(
+                        f"{path}: CSV record ending at line {reader.line_num}: "
+                        "more values than header columns; check comma separators and quoting."
+                    )
+                yield reader.line_num, row
+        except csv.Error as exc:
+            raise InputDataError(
+                f"{path}: CSV format error near line {reader.reader.line_num}: {exc}"
+            ) from exc
+
+
 def read_detail(path: Path, *, strict_scope: bool = True) -> tuple[GroupedData, dict]:
     """Read the submitted HS6 CSV. Reject missing/invalid keys and altered USD values."""
     needed = {"t", "i", "j", "k", "v", "q", "exporter_name", "importer_name", "trade_value_usd"}
@@ -48,36 +92,32 @@ def read_detail(path: Path, *, strict_scope: bool = True) -> tuple[GroupedData, 
     seen: set[tuple[int, int, int, str]] = set()
     q_missing = 0
     row_count = 0
-    with Path(path).open(encoding="utf-8-sig", newline="") as fh:
-        reader = csv.DictReader(fh)
-        if not reader.fieldnames or not needed.issubset(reader.fieldnames):
-            raise ValueError(f"HS6 CSV is missing required fields: {needed - set(reader.fieldnames or [])}")
-        for row_number, row in enumerate(reader, 2):
-            try:
-                year = int(row["t"])
-                exporter = int(row["i"])
-                importer_code = int(row["j"])
-                hs6 = row["k"].strip()
-                name = row["exporter_name"].strip()
-                importer = normalized_market(row["importer_name"])
-                thousands = Decimal(row["v"])
-                usd = Decimal(row["trade_value_usd"])
-            except (InvalidOperation, ValueError, KeyError, TypeError) as exc:
-                raise ValueError(f"Malformed detail row {row_number}: {exc}") from exc
-            if not name or importer not in MARKET_CODES or MARKET_CODES[importer] != importer_code:
-                raise ValueError(f"Unexpected importer / partner at row {row_number}")
-            if hs6 not in HS6 or year not in YEARS:
-                raise ValueError(f"Out-of-scope HS6/year at row {row_number}")
-            if not usd.is_finite() or usd <= 0 or not thousands.is_finite() or usd != thousands * 1000:
-                raise ValueError(f"Invalid USD conversion or amount at row {row_number}")
-            key = (year, importer_code, exporter, hs6)
-            if key in seen:
-                raise ValueError(f"Duplicate trade key at row {row_number}: {key}")
-            seen.add(key)
-            group = (importer, hs6, year)
-            data[group][exporter] = PartnerAmount(name=name, amount=usd)
-            q_missing += int(not (row["q"] or "").strip())
-            row_count += 1
+    for row_number, row in read_csv_rows(path, needed, allow_blank={"q"}):
+        try:
+            year = int(row["t"])
+            exporter = int(row["i"])
+            importer_code = int(row["j"])
+            hs6 = row["k"].strip()
+            name = row["exporter_name"].strip()
+            importer = normalized_market(row["importer_name"])
+            thousands = Decimal(row["v"])
+            usd = Decimal(row["trade_value_usd"])
+        except (InvalidOperation, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"Malformed detail row {row_number}: {exc}") from exc
+        if not name or importer not in MARKET_CODES or MARKET_CODES[importer] != importer_code:
+            raise ValueError(f"Unexpected importer / partner at row {row_number}")
+        if hs6 not in HS6 or year not in YEARS:
+            raise ValueError(f"Out-of-scope HS6/year at row {row_number}")
+        if not usd.is_finite() or usd <= 0 or not thousands.is_finite() or usd != thousands * 1000:
+            raise ValueError(f"Invalid USD conversion or amount at row {row_number}")
+        key = (year, importer_code, exporter, hs6)
+        if key in seen:
+            raise ValueError(f"Duplicate trade key at row {row_number}: {key}")
+        seen.add(key)
+        group = (importer, hs6, year)
+        data[group][exporter] = PartnerAmount(name=name, amount=usd)
+        q_missing += int(not (row["q"] or "").strip())
+        row_count += 1
     if strict_scope:
         expected = {(m, k, y) for m in MARKETS for k in HS6 for y in YEARS}
         if set(data) != expected:
@@ -97,28 +137,24 @@ def verify_aggregates(detail: GroupedData, aggregate_csv: Path, *, strict_scope:
             actual[(market, year, exporter)] += obj.amount
     needed = {"year", "importer_code", "importer_name", "exporter_code", "hs4", "trade_value_thousand_usd", "trade_value_usd"}
     seen: set[tuple[str, int, int]] = set()
-    with Path(aggregate_csv).open(encoding="utf-8-sig", newline="") as fh:
-        reader = csv.DictReader(fh)
-        if not reader.fieldnames or not needed.issubset(reader.fieldnames):
-            raise ValueError("Aggregate CSV has invalid columns")
-        for lineno, row in enumerate(reader, 2):
-            try:
-                market = normalized_market(row["importer_name"])
-                year = int(row["year"])
-                exporter = int(row["exporter_code"])
-                code = int(row["importer_code"])
-                value = Decimal(row["trade_value_usd"])
-                thousands = Decimal(row["trade_value_thousand_usd"])
-            except (KeyError, InvalidOperation, ValueError, TypeError) as exc:
-                raise ValueError(f"Bad aggregate row {lineno}: {exc}") from exc
-            key = (market, year, exporter)
-            if market not in MARKET_CODES or MARKET_CODES[market] != code or row["hs4"] != "8542":
-                raise ValueError(f"Invalid market/HS4 at aggregate row {lineno}")
-            if key in seen:
-                raise ValueError(f"Duplicate aggregate key: {key}")
-            seen.add(key)
-            if key not in actual or actual[key] != value or value != thousands * 1000:
-                raise ValueError(f"HS6 / aggregate reconciliation failed for {key}")
+    for lineno, row in read_csv_rows(aggregate_csv, needed):
+        try:
+            market = normalized_market(row["importer_name"])
+            year = int(row["year"])
+            exporter = int(row["exporter_code"])
+            code = int(row["importer_code"])
+            value = Decimal(row["trade_value_usd"])
+            thousands = Decimal(row["trade_value_thousand_usd"])
+        except (KeyError, InvalidOperation, ValueError, TypeError) as exc:
+            raise ValueError(f"Bad aggregate row {lineno}: {exc}") from exc
+        key = (market, year, exporter)
+        if market not in MARKET_CODES or MARKET_CODES[market] != code or row["hs4"] != "8542":
+            raise ValueError(f"Invalid market/HS4 at aggregate row {lineno}")
+        if key in seen:
+            raise ValueError(f"Duplicate aggregate key: {key}")
+        seen.add(key)
+        if key not in actual or actual[key] != value or value != thousands * 1000:
+            raise ValueError(f"HS6 / aggregate reconciliation failed for {key}")
     if seen != set(actual):
         raise ValueError(f"Different partner coverage between files: {len(seen)} vs {len(actual)}")
     if strict_scope and len(seen) != 1520:
@@ -535,7 +571,10 @@ def main() -> None:
     parser.add_argument("--figures",type=Path,default=ROOT/"figures")
     parser.add_argument("--no-plots",action="store_true",help="CSV and markdown only; matplotlib optional")
     args=parser.parse_args()
-    run(args.data,args.aggregate,args.output,args.figures,no_plots=args.no_plots)
+    try:
+        run(args.data,args.aggregate,args.output,args.figures,no_plots=args.no_plots)
+    except InputDataError as exc:
+        parser.exit(2, f"Input error: {exc}\n")
 
 
 if __name__ == "__main__":

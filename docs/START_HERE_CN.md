@@ -19,7 +19,7 @@ py src\analysis.py
 py src\analysis.py --no-plots
 ```
 
-测试应输出 `Ran 21 tests ... OK`；分析应输出 `PASS: 4798 HS6 input rows`、`75 year transitions` 等。生成CSV在 `results/`，图表在 `figures/`。
+测试应输出 `Ran 27 tests ... OK`；分析应输出 `PASS: 4798 HS6 input rows`、`75 year transitions` 等。生成CSV在 `results/`，图表在 `figures/`。
 
 **注意：** 你的电脑需要Python 3.10或以上版本；不要直接在压缩包内部双击 `.py`，要先解压再在项目根目录运行。
 
