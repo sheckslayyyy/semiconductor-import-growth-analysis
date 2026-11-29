@@ -1,8 +1,8 @@
-# Methodology and scope (Plan B)
+# Methodology and scope
 
 ## Research design
 
-The question is not whether two mathematical indices *can* move in different directions. It investigates **where real historical HS6 import growth was recorded** and the observable relationship between partner growth patterns and concentration for three selected markets (2019–2024).
+This study investigates **where historical HS6 import growth was recorded** and the observable relationship between partner growth patterns and import-source concentration for three selected markets (2019–2024).
 
 **Unit:** market `m`, HS6 `k`, year `t`, exporter code `p`. Input value `V(m,k,t,p)` is nominal USD, converted from BACI `v` in thousands of USD. Importer is the BACI `j` field, exporter the BACI `i` field. HS6 codes: 854231/854232/854233/854239/854290.
 
@@ -11,7 +11,7 @@ The question is not whether two mathematical indices *can* move in different dir
 - 4,798 retained HS6 flow records (2019–2024, three markets and five HS6 codes); 90 non-empty market–HS6–year groups.
 - Required columns checked; keys `(t,j,i,k)` unique; nominal trade value positive and finite; `v × 1,000 = trade_value_usd` exactly with Decimal.
 - 708 missing `q` quantities kept as observed and ignored for amount-based analysis.
-- Independently re-aggregate HS6 to market/year/partner and compare **exact USD values** against 1,520 rows of submitted HS8542 total CSV. All 18 market-years reconciled.
+- Independently re-aggregate HS6 to market/year/partner and compare **exact USD values** against 1,520 rows of the included HS8542 total CSV. All 18 market-years reconciled.
 - Keep China, Hong Kong SAR, Macao SAR and `Other Asia, nes` separate; do not infer fabrication origin from exporter.
 
 ## 2. Overall market analysis (RQ1)
@@ -37,7 +37,7 @@ For each market–HS6–year, the identity checks run programmatically. This pre
 
 **Hypothesis:** Among observations with net-positive total nominal import growth, a higher fraction of gross positive growth allocated to the previous year's top three sources may be associated with a higher frequency of increases in HHI.
 
-1. Select comparisons with `ΔT > 0` (50 cases from the submitted dataset).
+1. Select comparisons with `ΔT > 0` (50 cases from the included dataset).
 2. Calculate the **sample median** of their Top 3 positive growth contribution. No arbitrary cutoff is imposed. Ties at the median are assigned to the `high` group.
 3. Split the positive-growth comparisons into `high` (>= median) and `low` (< median) prior-Top-3 contribution groups. Calculate the frequency of `ΔHHI > 0` in each.
 4. Also reverse the comparison: group by HHI increase vs decrease and compare the **mean and median** of prior-Top-3 contributions. Inspect market and HS6 subgroups and contradictory cases.
@@ -62,7 +62,7 @@ Hence the number of net-positive-growth transitions may change, and comparisons 
 - Importer/exporter are recorded trading economies, not necessarily final origin or individual suppliers.
 - Partner shares and HHI measure import-source **concentration**, not supply-chain disruption probabilities or resilience.
 - Growth share and ΔHHI are calculated from the same trade amounts, and adjacent years/products share observations; associations are descriptive.
-- This code implements the specific proposal study scope and does not claim arbitrary country/year/HS-version compatibility.
+- The code validates the study's selected markets, years, and HS6 codes; it does not support arbitrary country/year/HS-version combinations.
 
 ## 7. Reproducibility and validation
 
